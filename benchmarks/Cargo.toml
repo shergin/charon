@@ -1,0 +1,12 @@
+[package]
+name = "charon-benchmarks"
+version = "0.0.0"
+edition = "2021"
+description = "Measures the caller cost of a background drop with charon and with other crates"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+basedrop = "0.1.3"
+charon = { path = ".." }
+defer-drop = "1.3"
