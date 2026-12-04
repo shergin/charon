@@ -62,6 +62,15 @@ pub(crate) fn send<T: Send + 'static>(value: T) {
 /// itself (from a destructor, for example), because there it cannot wait
 /// for itself.
 ///
+/// # Deadlocks
+///
+/// `flush` waits for the drop thread, and the drop thread waits for each
+/// destructor in the queue. Thus a destructor must not wait for the thread
+/// that calls `flush`. For example, a thread locks a `Mutex` and then calls
+/// `flush`. A value in the queue locks the same `Mutex` when it drops. Each
+/// thread now waits for the other, and neither one continues. Do not call
+/// `flush` while you hold a lock that a destructor in the queue can need.
+///
 /// # Examples
 ///
 /// ```rust

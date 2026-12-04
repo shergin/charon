@@ -47,6 +47,28 @@ use super::drop_thread;
 /// drop(ship);
 /// ```
 ///
+/// A `for` loop over `&wrapped` or `&mut wrapped`, and `collect`, work as
+/// they do with `T`:
+///
+/// ```rust
+/// use charon::BackgroundDrop;
+///
+/// // The crew of a ship. `collect` makes the `BackgroundDrop` directly.
+/// let mut crew: BackgroundDrop<Vec<String>> =
+///     ["Jason", "Orpheus"].into_iter().map(str::to_owned).collect();
+///
+/// for sailor in &mut crew {
+///     sailor.push_str(" of the Argo");
+/// }
+/// for sailor in &crew {
+///     assert!(sailor.ends_with(" of the Argo"));
+/// }
+/// ```
+///
+/// A `for` loop over `wrapped` itself does not compile, because the loop
+/// takes the value out. To take the value out, call
+/// [`BackgroundDrop::into_inner`]. Then the value drops in place again.
+///
 /// To move one drop only to the drop thread, wrap the value at that point:
 ///
 /// ```rust
@@ -119,6 +141,7 @@ impl<T: Send + 'static> BackgroundDrop<T> {
     /// let crew: Vec<&str> = BackgroundDrop::into_inner(crew);
     /// assert_eq!(crew, ["Jason", "Orpheus"]);
     /// ```
+    #[allow(unsafe_code)]
     pub fn into_inner(this: Self) -> T {
         let mut this = ManuallyDrop::new(this);
         // SAFETY: `this` does not drop, so nothing reads `value` after this.
@@ -127,6 +150,7 @@ impl<T: Send + 'static> BackgroundDrop<T> {
 }
 
 impl<T: Send + 'static> Drop for BackgroundDrop<T> {
+    #[allow(unsafe_code)]
     fn drop(&mut self) {
         // SAFETY: `drop` runs one time, and nothing reads `value` after it.
         let value = unsafe { ManuallyDrop::take(&mut self.value) };
@@ -175,6 +199,39 @@ impl<T: Send + 'static> BorrowMut<T> for BackgroundDrop<T> {
 impl<T: Send + 'static> From<T> for BackgroundDrop<T> {
     fn from(value: T) -> Self {
         Self::new(value)
+    }
+}
+
+/// Collects the items into a `T`, and wraps it.
+impl<T: Send + 'static + FromIterator<A>, A> FromIterator<A> for BackgroundDrop<T> {
+    fn from_iter<I: IntoIterator<Item = A>>(iter: I) -> Self {
+        Self::new(T::from_iter(iter))
+    }
+}
+
+/// Iterates as `&T` does, so that `for item in &wrapped` works.
+impl<'a, T: Send + 'static> IntoIterator for &'a BackgroundDrop<T>
+where
+    &'a T: IntoIterator,
+{
+    type Item = <&'a T as IntoIterator>::Item;
+    type IntoIter = <&'a T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        <&'a T as IntoIterator>::into_iter(self)
+    }
+}
+
+/// Iterates as `&mut T` does, so that `for item in &mut wrapped` works.
+impl<'a, T: Send + 'static> IntoIterator for &'a mut BackgroundDrop<T>
+where
+    &'a mut T: IntoIterator,
+{
+    type Item = <&'a mut T as IntoIterator>::Item;
+    type IntoIter = <&'a mut T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        <&'a mut T as IntoIterator>::into_iter(self)
     }
 }
 

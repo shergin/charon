@@ -48,7 +48,9 @@ is on the type, so it covers each way a `Library` can drop: the end of a
 scope, an assignment that replaces it, the drop of the last `Arc`. The
 struct keeps its `#[derive]`: `BackgroundDrop<T>` forwards `Debug`,
 `Display`, `Clone`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord` and
-`Hash` to `T`.
+`Hash` to `T`. A `for` loop over `&library.catalog` or
+`&mut library.catalog` works as before, and `collect` can make a
+`BackgroundDrop` directly.
 
 To move one drop only to the drop thread, write
 `drop(BackgroundDrop::new(old_catalog))`. To take the value out, so that
@@ -172,6 +174,10 @@ waits for Charon. Call it:
 - before a benchmark starts the clock, so that old drops do not run while
   you measure.
 
+Do not call `flush` while you hold a lock that a destructor in the queue
+can need. `flush` waits for the drop thread, and the drop thread waits
+for that lock, so neither one continues.
+
 At exit, values in the queue can stay without a drop, as with
 `std::mem::forget`. The operating system gets the memory back.
 
@@ -205,10 +211,10 @@ each crate, read on 2026-11-28.
 
 ## Small enough to read
 
-The library has three files and fewer than 200 lines of code. Most of
+The library has three files and about 200 lines of code. Most of
 the lines forward traits to `T`. It uses std only. It has two `unsafe`
 blocks, and both are `ManuallyDrop::take`: one in `drop` and one in
-`into_inner`. [src/drop_thread.rs](https://github.com/shergin/charon/blob/main/src/drop_thread.rs) holds the whole
+`into_inner`. The compiler rejects any other `unsafe` block. [src/drop_thread.rs](https://github.com/shergin/charon/blob/main/src/drop_thread.rs) holds the whole
 mechanism. You can read it in five minutes.
 
 ## Features

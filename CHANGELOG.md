@@ -22,10 +22,14 @@ The first release.
 - `Debug`, `Display`, `Clone`, `Default`, `PartialEq`, `Eq`, `PartialOrd`,
   `Ord` and `Hash` for `BackgroundDrop<T>`, forwarded to `T`. `clone_from`
   is not forwarded, so the old value goes to the drop thread.
+- `FromIterator` for `BackgroundDrop<T>`, and `IntoIterator` for
+  `&BackgroundDrop<T>` and `&mut BackgroundDrop<T>`, forwarded to `T`.
+  Thus `collect` and a `for` loop over `&wrapped` or `&mut wrapped` work.
 - `flush`, which blocks until the drop thread drops each value that went
   into the queue before the call. Use it before the process exits, before
   a test checks the effect of a drop, and before a benchmark starts the
-  clock.
+  clock. Do not call it while you hold a lock that a destructor in the
+  queue can need.
 - One drop thread, with the name `charon`. The first drop of a
   `BackgroundDrop` starts it. There is nothing to set up.
 - The guarantees:

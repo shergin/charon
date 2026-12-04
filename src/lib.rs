@@ -102,6 +102,12 @@
 //!
 //! - `serde`: `BackgroundDrop<T>` serializes and deserializes as `T`.
 
+// The crate has two `unsafe` blocks, both `ManuallyDrop::take`. Each one has
+// an `allow` on its function and a `SAFETY` comment.
+#![deny(unsafe_code)]
+#![warn(missing_docs)]
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 mod background_drop;
 mod drop_thread;
 
