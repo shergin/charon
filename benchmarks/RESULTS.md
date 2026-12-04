@@ -2,7 +2,8 @@
 
 This file is the source of each number in the README and in the crate
 documentation. When a number here changes, update each place that quotes
-it in the same change.
+it in the same change. The output of the `frames` example in the README
+comes from [The `frames` example](#the-frames-example).
 
 Run the benchmarks with:
 
@@ -365,3 +366,119 @@ row, and +1.4% for the map at `n = 2`.
 - In the regime "pause 1 ms, caller spins", a plain drop also has slow
   samples: 4% to 17% of them take about 3 µs. These samples come from the
   allocator or the operating system, not from the crates.
+
+## The `frames` example
+
+The README shows one output of the `frames` example. This section gives
+each run of the example, and the measurements behind its design. Run it
+with:
+
+```sh
+cargo run --release --example frames
+```
+
+The example plays 600 frames at 60 frames a second with a `World` field,
+and then 600 frames with a `BackgroundDrop<World>` field. Each frame
+builds a world of 100,000 ships from the old world and assigns it over
+the old world. Then the game waits for the next refresh of the screen. A
+late frame misses one refresh or more. The work time of a frame is the
+time of the build and the assignment. The example prints the median and
+the 99th percentile of the work time. The 99th percentile is the 6th
+slowest frame of 600.
+
+### Runs
+
+The machine, the operating system and the toolchain are as in
+[Setup](#setup). The date is 2026-12-03. "Shell" is the environment of
+the user, with `MallocNanoZone=0`. "Default" is an environment without
+`MallocNanoZone`, as in a new shell. The two environments took turns.
+The machine was on battery power, and the display was off. The load
+average was 0.8 to 1.3. In this state, the performance cores ran at
+about 2.4 GHz.
+
+Milliseconds:
+
+| run | environment | `World` median | `World` p99 | `BackgroundDrop<World>` median | `BackgroundDrop<World>` p99 |
+|---:|---|---:|---:|---:|---:|
+| 1 | shell | 6.56 | 7.31 | 3.79 | 4.24 |
+| 1 | default | 5.94 | 6.76 | 3.02 | 3.43 |
+| 2 | shell | 6.51 | 7.49 | 3.80 | 4.46 |
+| 2 | default | 5.94 | 6.78 | 3.02 | 3.50 |
+| 3 | shell | 6.56 | 7.49 | 3.78 | 4.22 |
+| 3 | default | 5.91 | 6.76 | 3.05 | 3.49 |
+| 4 | shell | 6.58 | 7.42 | 3.81 | 4.26 |
+| 4 | default | 5.96 | 6.77 | 3.04 | 3.46 |
+| 5 | shell | 6.49 | 7.43 | 3.81 | 4.54 |
+| 5 | default | 5.95 | 7.32 | 3.03 | 3.42 |
+| 6 | shell | 6.40 | 7.67 | 3.78 | 4.25 |
+| 6 | default | 5.96 | 7.07 | 3.04 | 3.46 |
+
+The README shows run 4 in the default environment.
+
+Some minutes before, the performance cores ran at full clock, and the
+load average was 1.6 to 3.5. Then a copy of the example ran 6 times in
+each environment. It had the same game loop, and it also printed the
+slowest frame. Milliseconds, lowest to highest of the 6 runs:
+
+| environment | `World` median | `World` p99 | `World` slowest | `BackgroundDrop<World>` median | `BackgroundDrop<World>` p99 | `BackgroundDrop<World>` slowest |
+|---|---:|---:|---:|---:|---:|---:|
+| shell | 4.68 to 4.71 | 4.94 to 5.44 | 5.38 to 14.96 | 2.90 to 2.93 | 3.10 to 3.53 | 3.40 to 16.83 |
+| default | 3.73 to 3.74 | 3.93 to 4.66 | 4.15 to 16.15 | 1.90 to 1.91 | 2.01 to 2.06 | 2.13 to 2.35 |
+
+In 2 of the 6 shell runs, the slowest frame of `BackgroundDrop<World>`
+(12.76 and 16.83 ms) was slower than the slowest frame of `World` (8.41
+and 5.45 ms). In each run, the median and the 99th percentile of
+`BackgroundDrop<World>` were lower than those of `World`.
+
+### Measurements behind the design
+
+A diagnostic copy of the example, which is not in this repository,
+recorded for each frame: the CPU time of the game thread, the part of it
+on the performance cores (from `proc_pid_rusage`), the page faults, and
+the start and the end of each drop on the drop thread. Each run had
+1,200 frames. The quiet runs had a load average of 1.4 to 1.8, with the
+performance cores at full clock and the shell environment.
+
+- The slowest frame of a run comes from the system. In 5 of 8 quiet
+  runs, the slowest frame is a frame that macOS ran on an efficiency
+  core, for all or a part of the frame: 12.1 to 16.2 ms with `World` (3
+  runs), and 8.1 and 9.8 ms with `BackgroundDrop<World>` (2 runs). The
+  medians are 4.7 and 2.9 ms. Such a frame occurs 0 to 3 times in 1,200
+  frames, in either run. In the other 3 runs, the slowest frame is at
+  most 1.25 times the median. Thus in a short run, this frame can hit
+  one field and miss the other. For this reason, the example prints the
+  99th percentile of 600 frames, and not the slowest frame.
+- When the drop thread is done before the next frame starts, the next
+  build is not slower: it takes 2.92 ms at the median in both runs. In
+  the default environment (load average 4 to 6), it takes 1.93 ms with
+  `World` and 1.94 ms with `BackgroundDrop<World>`. In the quiet runs, no
+  frame after the warm-up has more than 1 page fault, in both runs.
+- In the quiet runs, the drop thread starts 0.04 ms after the send at the
+  median, and at most 0.2 ms after it. It needs about 1.8 ms for one
+  world. Thus it is done long before the next frame starts.
+- When the drop thread is not done, the two threads use the allocator at
+  the same time, and both are slower. With no wait between frames (load
+  average 5 to 9, 3 runs of 600 frames), the game thread needs 6.7 to
+  7.4 ms of CPU time for a frame with `BackgroundDrop<World>` in the
+  shell environment. It needs 3.0 ms when the old world drops after the
+  frame on the same thread, and 4.7 to 5.0 ms with `World`. The drop on
+  the drop thread takes 5.3 to 5.7 ms instead of 1.8 ms. In the default
+  environment, the frame needs 2.2 to 2.7 ms instead of 2.0 ms, and
+  3.9 to 4.0 ms with `World`.
+- An earlier version of the example did not skip a missed refresh. After a
+  late frame, it ran the next frames back to back until it was on time
+  again, so the drop thread was not done when the next frame started.
+  Under load (load average 8 to 14), one stall of 168 ms gave 16 such
+  frames, of 4.9 to 8.7 ms each, against a median of 3.2 ms. A game that
+  waits for the screen does not run frames back to back. Thus the example
+  now skips the refreshes that it missed.
+- Under the same load, the drop thread sometimes started late: up to
+  88 ms after the send. Then it dropped the old world during the next
+  frame, as above.
+- The state of the machine changes each number. In the 12 runs of the
+  example above, the performance cores ran at 2.43 GHz. In the quiet
+  runs, some minutes before, they ran at 3.15 GHz. Both times, the
+  machine was on battery power and the display was off. The cause of the
+  change is not known. Each median of the example was 1.3 to 1.6 times
+  higher at the low clock. The number of cycles for one build did not
+  change: 9.1 to 9.2 million.

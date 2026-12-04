@@ -138,20 +138,29 @@ The fee was 4.92µs. Charon did the rowing.
 ```
 
 `frames` runs a game loop at 60 frames a second. Each frame builds a
-world of 100,000 ships and drops the old one. The game runs once with a
-`World` field and once with a `BackgroundDrop<World>` field:
+world of 100,000 ships and drops the old one. Then the game waits for the
+next refresh of the screen. The game runs 600 frames with a `World` field,
+and then 600 frames with a `BackgroundDrop<World>` field:
 
 ```text
 $ cargo run --release --example frames
-120 frames at 60 a second, 100000 ships, a new world in each frame:
-  field                     median       p99     worst
-  World                     5.94ms    6.37ms    6.46ms
-  BackgroundDrop<World>     3.61ms    3.91ms    3.97ms
-With `BackgroundDrop`, the old world crosses the river while the game sleeps.
+600 frames at 60 a second, 100000 ships, a new world in each frame:
+  field                     median       p99
+  World                     5.96ms    6.77ms
+  BackgroundDrop<World>     3.04ms    3.46ms
+With `BackgroundDrop`, the old world crosses the river while the game waits.
+When the drop thread is late, the next frame can be slower than with `World`.
 ```
 
-Both outputs are from an Apple M1 Pro. Your numbers will be different,
-and the system can make one frame slow in either run.
+Both outputs are from an Apple M1 Pro. Your numbers will be different.
+The p99 column is the 6th slowest of 600 frames. The example does not
+show the slowest frame, because it comes from the system: for one frame,
+macOS can stop the game or run it on an efficiency core, in either run.
+
+If the drop thread is not done when the next frame starts, the two
+threads use the allocator at the same time, and that frame is slower. It
+can be slower than with `World`. Thus `BackgroundDrop` helps most when
+your thread waits between frames, as a game waits for the screen.
 
 ## Shared values
 
