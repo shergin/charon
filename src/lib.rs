@@ -71,10 +71,14 @@
 //!
 //! The drop thread does the same work as a usual drop: the work moves, it
 //! does not disappear. While the drop thread frees memory, a thread that
-//! allocates at full speed can be 0 to 5 percent slower.
+//! allocates at full speed is usually 0 to 5 percent slower. It can be much
+//! slower when it allocates blocks of the same size as the blocks that the
+//! drop thread frees. In some runs on macOS, such a thread needed up to 22
+//! percent more time, and up to 2.4 times the time with `MallocNanoZone=0`.
+//! This does not occur in each run.
 //!
 //! These numbers are from an Apple M1 Pro with macOS 26.7 and rustc 1.100,
-//! on 2026-11-29. The file `benchmarks/RESULTS.md` in the repository has
+//! on 2026-11-29 and 2026-12-03. The file `benchmarks/RESULTS.md` in the repository has
 //! the full tables and the method.
 //!
 //! The first drop of a `BackgroundDrop` also starts the drop thread, one time.
