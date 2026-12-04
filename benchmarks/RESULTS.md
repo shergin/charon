@@ -11,9 +11,9 @@ Run the benchmarks with:
 cargo run -p charon-benchmarks --release -- all > report.md
 ```
 
-The argument selects one section: `a`, `b`, `c` or `all`. The program
-writes a Markdown report to the standard output. One run of `all` takes
-about 7 minutes.
+The argument selects one section: `a`, `b`, `c`, `d` or `all`. The
+program writes a Markdown report to the standard output. One run of `all`
+takes about 8 minutes. Section D takes about 30 seconds.
 
 ## Headline numbers
 
@@ -58,10 +58,10 @@ because the queue is full.
 ### Interference
 
 While the drop thread drops one large payload, a thread that allocates
-at full speed is slower by -0.1% to +1.5% (the median of each row in run
-4; -0.1% to +2.3% in runs 1, 3 and 4). The total time of that thread
-grows by 0.09 to 0.30 ms in run 4. The drop thread works for about 2.5 ms
-in that time.
+and frees at full speed (section C) is slower by -0.1% to +1.5% (the
+median of each row in run 4; -0.1% to +2.3% in runs 1, 3 and 4). The
+total time of that thread grows by 0.09 to 0.30 ms in run 4. The drop
+thread works for about 2.5 ms in that time.
 
 Run 5 shows a second state of the machine. In it, the drop of the vectors
 takes 2.83 ms instead of 2.65 ms, and the hot thread is 3.9% to 4.5%
@@ -70,6 +70,16 @@ to 5%, and it changes from run to run.
 
 One row is different in each run: for the map and `n = 2`, the run alone
 is slower, and the "slowdown" is -6.7% (-7.7% to -6.4%).
+
+A thread that allocates and keeps its blocks (section D) is usually also
+-0.1% to +3.8% slower. These runs are from 2026-12-03, on battery power.
+But in 6 of 9 runs of one build, the row with blocks of 32 bytes in both
+threads is much slower. With `MallocNanoZone=0`, the hot thread needs 2.2
+to 2.4 times the time of the run alone (+119% to +136%), and the drop
+thread needs 1.8 to 2.0 times the time of the drop in place. In the
+default environment, the hot thread is 18% to 22% slower, and the drop
+is 15% to 20% slower. Another build with the same machine code did not
+show this in 20 runs. The cause is not known.
 
 ## Setup
 
@@ -92,6 +102,10 @@ There are 5 runs of `all`. Run 2 is not in this file: another process
 used many cores during it (load average 12). In run 5, system services
 (the Spotlight index and others) used 2 to 3 cores during section A, so
 this file uses only its section C.
+
+Section D and a second run of section C are from 2026-12-03, on battery
+power. [State of the machine](#state-of-the-machine) gives the state for
+them.
 
 ## Timer
 
@@ -185,6 +199,50 @@ drop: the chunks that end before the drop thread finishes. The slowdown
 compares the time of these chunks with the time of the same chunks in the
 run alone from the same round. Each row has 41 runs, after 2 rounds of
 warm-up.
+
+### D. Interference with a thread that keeps its blocks
+
+In section C, the hot thread frees each vector right after it builds it.
+Thus the allocator can give it the same block again and again, and the
+hot thread seldom meets the drop thread in the allocator. A game does not
+work like this. It builds a new world, keeps it, and frees the old world
+later. In this section, the hot thread keeps each vector that it builds.
+Thus each vector needs a new block while the drop thread frees the
+blocks of the payload.
+
+The hot thread builds 500,000 `Vec<u64>` of `n` elements, in 250 chunks
+of 2,000, and keeps them. It records the time at the end of each chunk.
+One vector of `n` elements is one block of `8n` bytes. The payloads are
+the payloads of section B. The vectors have 200,000 blocks of 32 bytes.
+The map has one table of about 8 MB and 200,000 strings. Each string asks
+for a block of 12 bytes, and the allocator gives it a block of 16 bytes
+(`malloc_size` in a test program). Thus:
+
+| hot `n` | hot block | the same block size as |
+|---:|---:|---|
+| 8 | 64 bytes | no payload |
+| 4 | 32 bytes | the vectors |
+| 2 | 16 bytes | the strings of the map |
+
+Each run does these steps:
+
+1. It spins for 10 ms. This puts the core at its full clock. Without the
+   spin, the run alone can start the hot work at a higher clock than the
+   run with a charon drop, because it also drops the payload before the
+   hot work.
+2. It builds the payload.
+3. It sends the payload to the drop thread (the run "with a charon drop
+   in the background"), or it drops the payload in place and records the
+   time of that drop (the run "alone").
+4. It runs the hot work.
+5. It waits for the drop thread. Then it drops the kept vectors in place.
+   This step is not in the time. The list of the kept vectors keeps its
+   capacity from run to run, so the hot work does not allocate it.
+
+The window and the slowdown are as in section C. The table also compares
+the time of the background drop with the time of the drop in place in the
+run alone from the same round. Each row has 41 runs, after 2 rounds of
+warm-up. The rows take turns in each round, in the sequence of the table.
 
 ## A. Fixed cost of one drop on the calling thread (run 4)
 
@@ -280,6 +338,150 @@ alone from the same round.
 | 2 | `Vec<Vec<u64>>`, 200k x 4 | with a charon drop in the background | 60.83 | 60.64 | 61.15 | +0.30 | 2.65 | 2.63 | 2.63 | -0.1% (-1.1% to +0.6%) |
 | 2 | `HashMap<u64, String>`, 200k | with a charon drop in the background | 59.69 | 59.43 | 59.99 | -0.07 | 2.71 | 2.60 | 2.87 | -6.7% (-9.1% to -2.1%) |
 
+## D. Interference with a hot thread that keeps its blocks (2026-12-03)
+
+### State of the machine
+
+The machine, the operating system and the toolchain are as in
+[Setup](#setup). The date is 2026-12-03, and the runs are from 19:15 to
+19:53. The machine was on battery power in each run: the charge fell
+from 81% to 72%. Low power mode was off. The display was on in some runs
+and off in others. The 1-minute load average was 1.4 to 3.8 before and
+after each run. At the start of each run, the timer check gave 323 to
+354 ns for `work(1024)` (510 ns in one run). Thus the performance cores
+ran at about 2.9 to 3.2 GHz at that time.
+
+"Shell" is the environment of the user, with `MallocNanoZone=0`.
+"Default" is the same environment without `MallocNanoZone`
+(`env -u MallocNanoZone`), as in a new shell. The two environments took
+turns. From 19:30 to 19:38, the Spotlight index used 2 to 3 cores (load
+average up to 18). This section has no run from that time.
+
+### Two builds
+
+The runs used two builds of the same code:
+
+- Build A is the code of the commit that adds section D.
+- Build B is the code before `cargo fmt`: one statement in
+  `interference.rs` is on three lines, not on one line. The two
+  executable files differ only in the line numbers of 6 panic messages,
+  in the UUID and in the code signature. The machine code is the same.
+  The runs at 19:15 and 19:16 used an earlier build of this code, which
+  is not kept.
+
+The large slowdown below occurs only with build B, in 6 of its 9 runs.
+Build A did not show it in 20 runs: the 14 runs below, and 6 more runs in
+the shell environment (4 of them with one more environment variable of 1
+to 41 bytes). The cause is not known.
+
+### Build A
+
+The median of each row: the lowest and the highest value of the runs.
+"Hot work alone" is the full hot run (500,000 vectors) in the run alone.
+
+| environment | hot `n` | payload | hot work alone, ms | drop in place, ms | background drop, ms | slowdown in the window |
+|---|---:|---|---:|---:|---:|---:|
+| shell, 8 runs | 8 | `Vec<Vec<u64>>`, 200k x 4 | 8.92 to 9.08 | 2.53 to 2.65 | 2.54 to 2.65 | -0.1% to +2.8% |
+| shell, 8 runs | 8 | `HashMap<u64, String>`, 200k | 8.58 to 8.79 | 2.21 to 2.41 | 2.78 to 2.90 | +0.9% to +2.2% |
+| shell, 8 runs | 4 | `Vec<Vec<u64>>`, 200k x 4 | 8.38 to 8.56 | 2.53 to 2.65 | 2.54 to 2.65 | +0.1% to +3.1% |
+| shell, 8 runs | 4 | `HashMap<u64, String>`, 200k | 8.06 to 8.28 | 2.22 to 2.36 | 2.60 to 2.86 | +1.4% to +2.8% |
+| shell, 8 runs | 2 | `Vec<Vec<u64>>`, 200k x 4 | 7.71 to 7.86 | 2.53 to 2.64 | 2.53 to 2.64 | -0.1% to +3.1% |
+| shell, 8 runs | 2 | `HashMap<u64, String>`, 200k | 7.40 to 7.61 | 2.21 to 2.42 | 2.53 to 2.71 | +1.6% to +3.7% |
+| default, 6 runs | 8 | `Vec<Vec<u64>>`, 200k x 4 | 6.81 to 7.02 | 2.57 to 2.65 | 2.56 to 2.66 | -0.0% to +0.9% |
+| default, 6 runs | 8 | `HashMap<u64, String>`, 200k | 6.61 to 6.81 | 2.35 to 2.55 | 2.90 to 3.07 | +1.1% to +2.1% |
+| default, 6 runs | 4 | `Vec<Vec<u64>>`, 200k x 4 | 6.22 to 6.39 | 2.56 to 2.65 | 2.55 to 2.65 | +0.1% to +0.9% |
+| default, 6 runs | 4 | `HashMap<u64, String>`, 200k | 6.05 to 6.22 | 2.35 to 2.53 | 2.75 to 3.01 | +1.3% to +2.7% |
+| default, 6 runs | 2 | `Vec<Vec<u64>>`, 200k x 4 | 5.45 to 5.69 | 2.57 to 2.65 | 2.56 to 2.65 | -0.1% to +1.6% |
+| default, 6 runs | 2 | `HashMap<u64, String>`, 200k | 5.33 to 5.43 | 2.35 to 2.63 | 2.68 to 3.00 | +0.7% to +3.8% |
+
+### Build B: the row with blocks of 32 bytes
+
+The row with `n = 4` and the vectors, in each run of build B. The last
+column gives the slowdown of the other 5 rows of the same run.
+
+| start | environment | slowdown in the window, median (p25 to p75) | hot time in the window, ms | same chunks alone, ms | drop in place, ms | background drop, ms | paired difference of total, ms | other rows |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 19:15 | shell | +136.1% (+115.9% to +217.5%) | 4.95 | 2.07 | 2.54 | 4.98 | +2.78 | +0.8% to +2.3% |
+| 19:16 | default | +22.3% (+19.0% to +26.4%) | 2.94 | 2.45 | 2.46 | 2.93 | +0.57 | +2.6% to +3.4% |
+| 19:44 | shell | +119.1% (+115.2% to +125.0%) | 4.57 | 2.08 | 2.55 | 4.57 | +2.47 | +0.1% to +2.2% |
+| 19:45 | shell | +125.5% (+120.0% to +128.5%) | 4.51 | 2.04 | 2.54 | 4.53 | +2.50 | +0.2% to +2.1% |
+| 19:47 | shell | +125.6% (+118.1% to +131.3%) | 4.68 | 2.07 | 2.65 | 4.72 | +2.51 | +0.2% to +2.6% |
+| 19:48 | shell | +3.0% (+0.5% to +4.6%) | 2.64 | 2.55 | 2.65 | 2.65 | +0.13 | +1.3% to +2.8% |
+| 19:52 | default | +18.5% (+17.4% to +20.2%) | 3.05 | 2.58 | 2.65 | 3.06 | +0.54 | +0.0% to +2.2% |
+| 19:52 | shell | +0.1% (-1.1% to +1.6%) | 2.56 | 2.56 | 2.54 | 2.57 | +0.06 | +0.2% to +2.0% |
+| 19:53 | default | +1.0% (-0.1% to +2.9%) | 2.59 | 2.56 | 2.59 | 2.58 | +0.02 | +0.8% to +2.4% |
+
+The full report of the run at 19:44 (build B, shell). 41 runs for each
+row:
+
+| hot n | hot block | payload | hot thread | total ms, median | p10 | p90 | paired difference of total, ms | drop of the payload, ms | drop on the drop thread against in place, median (p25 to p75) | hot time in the window, ms | same chunks alone, ms | slowdown in the window, median (p25 to p75) | drop ends after the hot work |
+|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 64 B | `Vec<Vec<u64>>`, 200k x 4 | alone (payload dropped in place before) | 8.99 | 8.91 | 9.39 | - | 2.55 | - | - | - | - | - |
+| 8 | 64 B | `HashMap<u64, String>`, 200k | alone (payload dropped in place before) | 8.67 | 8.62 | 9.24 | - | 2.25 | - | - | - | - | - |
+| 8 | 64 B | `Vec<Vec<u64>>`, 200k x 4 | with a charon drop in the background | 9.07 | 9.01 | 9.30 | +0.09 | 2.55 | +0.1% (-1.0% to +1.4%) | 2.55 | 2.53 | +1.2% (-0.0% to +1.4%) | 0 of 41 |
+| 8 | 64 B | `HashMap<u64, String>`, 200k | with a charon drop in the background | 8.77 | 8.70 | 9.09 | +0.08 | 2.80 | +24.3% (+19.3% to +30.8%) | 2.80 | 2.75 | +1.6% (+0.3% to +2.6%) | 0 of 41 |
+| 4 | 32 B | `Vec<Vec<u64>>`, 200k x 4 | alone (payload dropped in place before) | 8.43 | 8.32 | 8.69 | - | 2.55 | - | - | - | - | - |
+| 4 | 32 B | `HashMap<u64, String>`, 200k | alone (payload dropped in place before) | 8.16 | 8.10 | 8.58 | - | 2.21 | - | - | - | - | - |
+| 4 | 32 B | `Vec<Vec<u64>>`, 200k x 4 | with a charon drop in the background | 10.92 | 10.43 | 11.11 | +2.47 | 4.57 | +79.3% (+75.0% to +83.7%) | 4.57 | 2.08 | +119.1% (+115.2% to +125.0%) | 0 of 41 |
+| 4 | 32 B | `HashMap<u64, String>`, 200k | with a charon drop in the background | 8.24 | 8.17 | 8.58 | +0.08 | 2.73 | +20.8% (+16.5% to +24.3%) | 2.73 | 2.68 | +2.2% (+1.3% to +3.3%) | 0 of 41 |
+| 2 | 16 B | `Vec<Vec<u64>>`, 200k x 4 | alone (payload dropped in place before) | 7.72 | 7.66 | 7.87 | - | 2.54 | - | - | - | - | - |
+| 2 | 16 B | `HashMap<u64, String>`, 200k | alone (payload dropped in place before) | 7.46 | 7.39 | 7.67 | - | 2.25 | - | - | - | - | - |
+| 2 | 16 B | `Vec<Vec<u64>>`, 200k x 4 | with a charon drop in the background | 7.82 | 7.74 | 7.93 | +0.09 | 2.55 | +0.3% (-0.1% to +2.3%) | 2.55 | 2.54 | +0.1% (-0.2% to +1.0%) | 0 of 41 |
+| 2 | 16 B | `HashMap<u64, String>`, 200k | with a charon drop in the background | 7.57 | 7.47 | 7.83 | +0.09 | 2.59 | +15.3% (+13.1% to +21.8%) | 2.59 | 2.56 | +1.5% (+0.4% to +2.7%) | 0 of 41 |
+
+### What the runs show
+
+- In most runs, the hot thread that keeps its blocks is -0.1% to +3.8%
+  slower in the window, in each row. This is the same range as in
+  section C.
+- In 6 of 9 runs of build B, one row is much slower: the row in which
+  the hot thread and the payload use blocks of 32 bytes. In the shell
+  environment, the hot thread needs 2.2 to 2.4 times the time of the run
+  alone for the same chunks (+119% to +136%). The drop thread needs 1.8
+  to 2.0 times the time of the drop in place (+77% to +96%). Thus both
+  threads are slower. The full hot run takes 2.5 to 2.8 ms longer, for
+  8.4 ms of work alone. In the default environment, the hot thread is
+  18% to 22% slower, and the drop is 15% to 20% slower.
+- In the same runs, the other 5 rows stay at +0.0% to +3.4%. These rows
+  have blocks of a different size, or blocks of 16 bytes with the map.
+  The strings of the map also have blocks of 16 bytes. Thus the same
+  block size is necessary for the large slowdown in these runs, but it
+  is not sufficient.
+- In each run, the drop of the map takes 11% to 27% more time on the
+  drop thread than in place, also when the hot thread is not slower. The
+  drop of the vectors takes -2% to +3% more time. In section B, without
+  a hot thread, the drop of the map takes 5% more time on the drop
+  thread (2.32 ms against 2.21 ms).
+- The hot work needs about 25% less time in the default environment
+  than in the shell environment (6.2 to 6.4 ms against 8.4 to 8.6 ms for
+  `n = 4`).
+
+Diagnostic copies of this section, which are not in this repository,
+gave the results below. They come from other builds, and the build
+changes the result. Thus they are only a guide:
+
+- One copy also recorded the core of each thread in each round (from
+  `TPIDR_EL0`). In one run, both threads were on the same cluster of
+  performance cores in each round. The row with 32-byte blocks was
+  +110% at the median, and the other rows were +0.6% to +3.1%. In a run
+  under the load of the Spotlight index, both threads were also on the
+  same cluster in each round, and that row was +2.0%. In a run with 3
+  more threads that only spin, the two threads were mostly on different
+  clusters. Then that row was +3% to +16%, but +390% to +470% in 3 of
+  the first 4 rounds. In the 6 rounds with both threads on the same
+  cluster, it was +120% to +134%.
+- A payload of 200,000 vectors of 2 `u64` values (blocks of 16 bytes,
+  freed in the sequence of the build) did not slow down the hot thread
+  with `n = 2` (-0.6% to +1.3%, 3 runs). Two payloads with 200,000
+  blocks of 32 bytes, freed in a random sequence (a
+  `HashMap<u64, Vec<u64>>` and a shuffled `Vec<Vec<u64>>`), did not slow
+  down the hot thread with `n = 4` (+0.6% to +2.0%, 3 runs each). These
+  runs did not have the row with the vectors and `n = 4`. Thus they do
+  not show if the process was in the state with the large slowdown.
+- With only the rows of `n = 4`, that row was +4.6%. With the rows of
+  `n = 8` and `n = 4`, it was +96%. With all rows, it was +206%. Each is
+  one run, so this does not show that the rows before are the cause.
+
 ## Checks
 
 ### Repeatability
@@ -334,6 +536,33 @@ One run of section C with `codegen-units = 1`. The hot thread is about
 slowdown in the window stays in the same range: -0.0% to +2.6% for each
 row, and +1.4% for the map at `n = 2`.
 
+### Section C on 2026-12-03
+
+One run of section C in each environment, with build A, in the state of
+the machine in [section D](#state-of-the-machine). Build A and build B
+have the same section C. The shell run started at 19:53, the default run
+at 19:54. The load average was 2.2 to 3.1.
+
+| measure | shell | default |
+|---|---:|---:|
+| hot thread alone, `n = 8` and the vectors (ms) | 64.79 | 48.00 |
+| slowdown in the window, `n = 8`: vectors / map | -10.6% / -10.1% | +1.9% / +2.1% |
+| slowdown in the window, `n = 4`: vectors / map | -0.2% / +1.1% | +1.6% / +2.3% |
+| slowdown in the window, `n = 2`: vectors / map | +0.8% / +2.4% | +1.8% / +5.2% |
+| paired difference of total, lowest / highest row (ms) | -0.16 / +0.31 | +0.14 / +0.42 |
+| background drop, vectors / map (ms) | 2.66 to 2.67 / 2.40 to 2.41 | 2.66 to 2.73 / 2.44 to 2.54 |
+
+The hot thread of section C needs 26% less time in the default
+environment. In the shell environment, both rows of `n = 8` are at -10%:
+the run alone is slower in the window, as for the map at `n = 2` in runs
+1, 3, 4 and 5. The other rows are at -0.2% to +5.2%.
+
+At 20:01, one more run in the shell environment used section C of the
+commit before section D. It gave -8.3% to +6.2% for the rows, and the
+background drop of the vectors took 2.87 ms. The load average was 1.6 to
+1.9, on battery power. Thus on this day, a row of section C can be up to
+10% from zero in each direction.
+
 ## Conclusions
 
 - A charon drop costs the caller about 1 µs at p50 and 4 µs at p90 when
@@ -357,12 +586,27 @@ row, and +1.4% for the map at `n = 2`.
   caller is faster than the drop thread. Then the queue becomes full, and
   about 41% to 47% of the values drop in place. This is the designed
   limit of the queue.
-- While the drop thread frees a large payload, a thread that allocates at
-  full speed is 0% to 5% slower in the median of a row. The value changes
-  from run to run: it is at most 2.6% in runs 1, 3 and 4 and in the run
-  with one codegen unit, and at most 4.5% in run 5. The total time of the
-  hot thread grows by up to 0.39 ms, for 2.3 to 2.8 ms of work on the drop
-  thread.
+- While the drop thread frees a large payload, a thread that allocates
+  and frees at full speed is 0% to 5% slower in the median of a row
+  (section C). The value changes from run to run: it is at most 2.6% in
+  runs 1, 3 and 4 and in the run with one codegen unit, and at most 4.5%
+  in run 5. The total time of the hot thread grows by up to 0.39 ms, for
+  2.3 to 2.8 ms of work on the drop thread. A thread that allocates and
+  keeps its blocks is usually -0.1% to +3.8% slower (section D).
+- But a thread that allocates blocks of the same size as the blocks that
+  the drop thread frees can be much slower. In 6 of 9 runs of one build
+  of section D, the hot thread with blocks of 32 bytes needs 2.2 to 2.4
+  times the time with `MallocNanoZone=0`, and 1.2 times the time in the
+  default environment. The drop thread is then also slower: 1.8 to 2.0
+  times, and 1.15 to 1.2 times. Another build with the same machine code
+  did not show this in 20 runs, and the cause is not known. In section D,
+  only a row with the same block size shows it, but not each such row:
+  the row with blocks of 16 bytes in both threads stays at 0% to 4%. The
+  `frames` example has blocks of 16 bytes in both threads, and it shows
+  the same effect when the drop thread is late. Then a frame needs 2.2 to
+  2.5 times the CPU time of a frame that drops the old world in place
+  with `MallocNanoZone=0`, and 1.1 to 1.35 times in the default
+  environment (see [The `frames` example](#the-frames-example)).
 - In the regime "pause 1 ms, caller spins", a plain drop also has slow
   samples: 4% to 17% of them take about 3 µs. These samples come from the
   allocator or the operating system, not from the crates.

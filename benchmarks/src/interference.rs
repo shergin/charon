@@ -5,6 +5,8 @@
 //! thread alone and with one large payload sent to the drop thread at its
 //! start, and compares the part of the run that overlaps the background
 //! drop.
+//!
+//! Section D uses the run record and the comparison of this module.
 
 use std::hint::black_box;
 use std::thread;
@@ -28,7 +30,7 @@ const RUNS: usize = 41;
 
 /// Builds and drops 2,000,000 vectors of `LENGTH` `u64` values. Writes the
 /// end tick of each chunk of 10,000 vectors into `stamps`.
-fn hot_work<const LENGTH: u64>(stamps: &mut [u64; CHUNKS]) -> u64 {
+fn hot_work<const LENGTH: u64>(stamps: &mut [u64]) -> u64 {
     let mut checksum = 0u64;
     for (chunk, stamp) in stamps.iter_mut().enumerate() {
         for i in 0..CHUNK_ITERATIONS {
@@ -45,16 +47,21 @@ fn hot_work<const LENGTH: u64>(stamps: &mut [u64; CHUNKS]) -> u64 {
     checksum
 }
 
-struct HotRun {
-    start: u64,
-    stamps: [u64; CHUNKS],
+/// The record of one run of the hot thread.
+pub struct HotRun {
+    /// The tick at the start of the hot work.
+    pub start: u64,
+    /// The end tick of each chunk of the hot work.
+    pub stamps: Vec<u64>,
     /// The start and end ticks of the background drop, if there is one.
-    background: Option<(u64, u64)>,
+    pub background: Option<(u64, u64)>,
+    /// The ticks of the drop in place before the hot work, if there is one.
+    pub in_place: Option<u64>,
 }
 
 impl HotRun {
-    fn total(&self) -> u64 {
-        self.stamps[CHUNKS - 1] - self.start
+    pub fn total(&self) -> u64 {
+        self.stamps[self.stamps.len() - 1] - self.start
     }
 
     /// Returns the number of chunks that ended before `tick`.
@@ -66,13 +73,90 @@ impl HotRun {
     }
 }
 
+/// The runs with a background drop, each compared with the run alone from
+/// the same round. The times are in milliseconds.
+pub struct Paired {
+    /// The total time minus the total time of the run alone.
+    pub differences: Vec<f64>,
+    /// The time of the background drop.
+    pub background: Vec<f64>,
+    /// The time of the drop in place in the run alone.
+    pub in_place: Vec<f64>,
+    /// The background drop time divided by the drop time in place, minus 1.
+    pub drop_ratios: Vec<f64>,
+    /// The time of the chunks that end before the end of the background
+    /// drop.
+    pub window: Vec<f64>,
+    /// The time of the same chunks in the run alone.
+    pub window_alone: Vec<f64>,
+    /// `window` divided by `window_alone`, minus 1.
+    pub ratios: Vec<f64>,
+    /// The number of runs in which the background drop ended after the hot
+    /// work. In these runs, the window is the full hot run.
+    pub drop_outlasts: usize,
+}
+
+impl Paired {
+    /// Compares each run in `with` with the run at the same index in
+    /// `alone`.
+    pub fn compare(with: &[HotRun], alone: &[HotRun], ms: impl Fn(u64) -> f64) -> Self {
+        let mut paired = Self {
+            differences: Vec::new(),
+            background: Vec::new(),
+            in_place: Vec::new(),
+            drop_ratios: Vec::new(),
+            window: Vec::new(),
+            window_alone: Vec::new(),
+            ratios: Vec::new(),
+            drop_outlasts: 0,
+        };
+        for (run, other) in with.iter().zip(alone) {
+            let (start, end) = run
+                .background
+                .expect("A run with a background drop records its drop");
+            let in_place = other
+                .in_place
+                .expect("A run alone records the drop in place");
+            paired.differences.push(ms(run.total()) - ms(other.total()));
+            paired.background.push(ms(end - start));
+            paired.in_place.push(ms(in_place));
+            paired
+                .drop_ratios
+                .push((end - start) as f64 / in_place as f64 - 1.0);
+            let chunks = run.chunks_before(end).max(1);
+            if chunks == run.stamps.len() {
+                paired.drop_outlasts += 1;
+            }
+            let with = ms(run.stamps[chunks - 1] - run.start);
+            let without = ms(other.stamps[chunks - 1] - other.start);
+            paired.window.push(with);
+            paired.window_alone.push(without);
+            paired.ratios.push(with / without - 1.0);
+        }
+        paired
+    }
+}
+
+/// Formats the median and the p25 to p75 range of `ratios` as percents.
+pub fn percent_range(ratios: &[f64]) -> String {
+    format!(
+        "{:+.1}% ({:+.1}% to {:+.1}%)",
+        median(ratios) * 100.0,
+        quantile(ratios, 0.25) * 100.0,
+        quantile(ratios, 0.75) * 100.0
+    )
+}
+
 fn hot_run(length: u64, kind: Kind, in_background: bool) -> HotRun {
     let payload = build(kind);
-    let mut stamps = [0u64; CHUNKS];
+    let mut stamps = vec![0u64; CHUNKS];
+    let mut in_place = None;
     if in_background {
         drop(BackgroundDrop::new(Timed(Some(payload))));
     } else {
+        let start = ticks();
         drop(payload);
+        in_place = Some(ticks() - start);
     }
     let start = ticks();
     let checksum = match length {
@@ -87,6 +171,7 @@ fn hot_run(length: u64, kind: Kind, in_background: bool) -> HotRun {
         start,
         stamps,
         background,
+        in_place,
     }
 }
 
@@ -138,34 +223,14 @@ pub fn run(timer: &Timer) {
         if config.in_background {
             // The alone run with the same `n` and payload comes two
             // configurations before.
-            let alone = &runs[index - 2];
-            let mut differences = Vec::new();
-            let mut background = Vec::new();
-            let mut window = Vec::new();
-            let mut window_alone = Vec::new();
-            let mut ratios = Vec::new();
-            for (run, other) in runs[index].iter().zip(alone) {
-                let (start, end) = run
-                    .background
-                    .expect("A run with a background drop records its drop");
-                differences.push(ms(run.total()) - ms(other.total()));
-                background.push(ms(end - start));
-                let chunks = run.chunks_before(end).max(1);
-                let with = ms(run.stamps[chunks - 1] - run.start);
-                let without = ms(other.stamps[chunks - 1] - other.start);
-                window.push(with);
-                window_alone.push(without);
-                ratios.push(with / without - 1.0);
-            }
+            let paired = Paired::compare(&runs[index], &runs[index - 2], ms);
             columns = format!(
-                "| {:+.2} | {:.2} | {:.2} | {:.2} | {:+.1}% ({:+.1}% to {:+.1}%) |",
-                median(&differences),
-                median(&background),
-                median(&window),
-                median(&window_alone),
-                median(&ratios) * 100.0,
-                quantile(&ratios, 0.25) * 100.0,
-                quantile(&ratios, 0.75) * 100.0
+                "| {:+.2} | {:.2} | {:.2} | {:.2} | {} |",
+                median(&paired.differences),
+                median(&paired.background),
+                median(&paired.window),
+                median(&paired.window_alone),
+                percent_range(&paired.ratios)
             );
         }
         let hot = if config.in_background {
