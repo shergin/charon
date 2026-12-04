@@ -4,6 +4,18 @@ All notable changes to this crate are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.1.1 - Unreleased
+
+### Fixed
+
+- The documentation said that a thread that allocates while the drop
+  thread frees memory is 0 to 5 percent slower. That is true for a thread
+  that frees each block soon after it allocates it. A thread that keeps
+  blocks of the same size as the blocks that the drop thread frees can be
+  much slower: in some runs on macOS, up to 22 percent, and up to 2.4
+  times the time with `MallocNanoZone=0`. The README and the crate
+  documentation now say this.
+
 ## 0.1.0 - 2026-12-04
 
 The first release.

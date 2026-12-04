@@ -111,16 +111,22 @@ allocations or fewer, a usual drop is faster. Do not pay the ferry to
 cross a puddle.
 
 The work moves. It does not disappear. The drop thread needs about the
-same time to free the same memory, and a thread that allocates at full
-speed meanwhile can be 0 to 5 percent slower. When you drop many small
-`BackgroundDrop` values back to back, the queue fills and 41 to 47
-percent of them drop in place: you pay for the box and the usual drop,
-and you do not wait. The first drop of a `BackgroundDrop` also starts the
-drop thread, one time. To pay for that early, drop a small one at
-startup: `drop(charon::BackgroundDrop::new(()))`.
+same time to free the same memory. Meanwhile, a thread that allocates at
+full speed is usually 0 to 5 percent slower. But it can be much slower
+when it allocates blocks of the same size as the blocks that the drop
+thread frees. In some runs on macOS, such a thread needed up to 22
+percent more time, and up to 2.4 times the time with `MallocNanoZone=0`.
+The drop thread was also slower. This does not occur in each run, and
+the cause is not known.
+
+When you drop many small `BackgroundDrop` values back to back, the queue
+fills and 41 to 47 percent of them drop in place: you pay for the box and
+the usual drop, and you do not wait. The first drop of a `BackgroundDrop`
+also starts the drop thread, one time. To pay for that early, drop a
+small one at startup: `drop(charon::BackgroundDrop::new(()))`.
 
 Measured on an Apple M1 Pro with macOS 26.7, rustc 1.100 and the system
-allocator, on 2026-11-29. [benchmarks/RESULTS.md](https://github.com/shergin/charon/blob/main/benchmarks/RESULTS.md)
+allocator, on 2026-11-29 and 2026-12-03. [benchmarks/RESULTS.md](https://github.com/shergin/charon/blob/main/benchmarks/RESULTS.md)
 has the full tables and the method.
 
 ## Try it
@@ -211,7 +217,7 @@ each crate, read on 2026-11-28.
 
 | Crate | You set up | When the thread falls behind | When a destructor panics |
 | --- | --- | --- | --- |
-| `charon` 0.1.0 | nothing: wrap the field | at most 64 values wait; the next value drops in place | the thread catches the panic and continues |
+| `charon` 0.1.1 | nothing: wrap the field | at most 64 values wait; the next value drops in place | the thread catches the panic and continues |
 | [`defer-drop`](https://crates.io/crates/defer-drop) 1.3.0 | nothing: wrap the field | the queue has no limit, so memory grows | the thread stops; each later drop panics on the thread that drops the value |
 | [`backdrop`](https://crates.io/crates/backdrop) 0.1.11 | a strategy type parameter on each wrapped type | it depends on the strategy; with `GlobalTrashThreadStrategy`, your thread waits while the queue of 10 values is full | with `GlobalTrashThreadStrategy`, the thread stops; later values drop in place without a warning |
 | [`dropout`](https://crates.io/crates/dropout) 0.1.0 | a `Dropper<T>` handle for each type, with its own thread; you pass it to each drop site | the queue has no limit, so memory grows; the drop of the last handle waits for its thread | the thread stops; later values drop in place without a warning |
